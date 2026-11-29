@@ -65,7 +65,7 @@ internal sealed class ProjectArchive : IDisposable
     internal bool Contains(string name) => entries.ContainsKey(name);
     internal IEnumerable<string> Names => entries.Keys;
 
-    private Stream Open(string name, long limit)
+    internal Stream Open(string name, long limit)
     {
         if (!entries.TryGetValue(name, out ZipArchiveEntry? entry))
             throw new InvalidDataException(T($"Missing 3MF part · {name}.", $"Parte mancante nel 3MF: {name}."));
