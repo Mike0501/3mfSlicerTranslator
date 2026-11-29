@@ -5,6 +5,9 @@ namespace Translator;
 
 internal static class ProcessSettings
 {
+    private const string TreeWalls = "tree_support_wall_count";
+    internal const string SplitTreeWalls = "tree_support_wall_count_tree";
+
     private static readonly string[] Positive =
     [
         "layer_height", "initial_layer_print_height"
@@ -33,7 +36,7 @@ internal static class ProcessSettings
     [
         "wall_loops", "top_shell_layers", "bottom_shell_layers", "raft_layers",
         "support_interface_top_layers", "support_threshold_angle", "enforce_support_layers",
-        "support_interface_bottom_layers", "tree_support_wall_count", "elefant_foot_compensation_layers",
+        "support_interface_bottom_layers", TreeWalls, SplitTreeWalls, "elefant_foot_compensation_layers",
         "skirt_loops", "skirt_height", "wall_distribution_count", "slow_down_layers", "seam_slope_steps"
     ];
 
@@ -56,8 +59,9 @@ internal static class ProcessSettings
     {
         ["sparse_infill_pattern"] =
         [
-            "grid", "gyroid", "rectilinear", "line", "honeycomb", "3dhoneycomb", "cubic",
-            "adaptivecubic", "supportcubic", "triangles", "trihexagon", "concentric"
+            "grid", "gyroid", "line", "honeycomb", "3dhoneycomb", "cubic", "adaptivecubic", "supportcubic",
+            "triangles", "tri-hexagon", "concentric", "crosshatch", "lightning", "alignedrectilinear",
+            "hilbertcurve", "archimedeanchords", "octagramspiral"
         ],
         ["top_surface_pattern"] = ["rectilinear", "monotonic", "monotonicline", "concentric", "hilbertcurve"],
         ["bottom_surface_pattern"] = ["rectilinear", "monotonic", "monotonicline", "concentric", "hilbertcurve"],
@@ -167,7 +171,7 @@ internal static class ProcessSettings
         "tree_support_branch_angle", "tree_support_branch_angle_organic", "tree_support_branch_diameter",
         "tree_support_branch_diameter_angle", "tree_support_branch_diameter_organic", "tree_support_tip_diameter",
         "tree_support_branch_distance", "tree_support_branch_distance_organic", "tree_support_angle_slow",
-        "tree_support_top_rate", "tree_support_wall_count", "tree_support_auto_brim", "tree_support_brim_width",
+        "tree_support_top_rate", TreeWalls, SplitTreeWalls, "tree_support_auto_brim", "tree_support_brim_width",
         "brim_type", "brim_width", "brim_object_gap", "brim_ears_detection_length", "brim_ears_max_angle",
         "raft_layers", "raft_expansion", "skirt_loops", "skirt_distance", "skirt_height",
         "detect_overhang_wall", "extra_perimeters_on_overhangs", "make_overhang_printable",
@@ -188,22 +192,37 @@ internal static class ProcessSettings
     internal static List<string> Transfer(JsonObject source, JsonObject? preset, JsonObject target, int slots,
         List<string> warnings, List<string> retained, (int Index, int Count)? variant = null, ReviewSettings? review = null,
         bool crealityDestination = false, bool organicSupportStyle = false, bool anycubicDestination = false,
-        IReadOnlyList<SettingDifference>? scopedDifferences = null)
+        IReadOnlyList<SettingDifference>? scopedDifferences = null, bool? bambuSource = null)
     {
         var transferred = new List<string>();
         var skipped = new List<string>();
+        var handled = new HashSet<string>(StringComparer.Ordinal);
         var differences = new List<SettingDifference>();
+        bool splitSourceWalls = source.ContainsKey(SplitTreeWalls) || preset?.ContainsKey(SplitTreeWalls) == true;
+        bool splitTargetWalls = target.ContainsKey(SplitTreeWalls);
+        bool ironingDisabled = (SupportIroningState(preset) ?? SupportIroningState(source)) == "0";
         foreach (string key in Keys)
         {
             if (!target.ContainsKey(key) && TargetKeys(key, target).Any())
                 continue;
             string? alias = SourceAliases.GetValueOrDefault(key);
-            JsonNode? presetValue = FindValue(preset, key, alias, target);
-            JsonNode? raw = presetValue ?? FindValue(source, key, alias, target);
+            string? sourceKey = key switch
+            {
+                TreeWalls when splitTargetWalls && !splitSourceWalls => null,
+                TreeWalls when splitSourceWalls && !splitTargetWalls => SplitTreeWalls,
+                SplitTreeWalls when !splitTargetWalls => null,
+                SplitTreeWalls when !splitSourceWalls => TreeWalls,
+                _ => key
+            };
+            if (sourceKey is null)
+                continue;
+            JsonNode? presetValue = FindValue(preset, sourceKey, alias, target);
+            JsonNode? raw = presetValue ?? FindValue(source, sourceKey, alias, target);
             if (raw is null)
                 continue;
 
-            if (JsonNode.DeepEquals(raw, target[key]))
+            if (key is not (TreeWalls or SplitTreeWalls or "sparse_infill_pattern" or "raft_first_layer_expansion") &&
+                JsonNode.DeepEquals(raw, target[key]))
                 continue;
 
             JsonNode preferred = raw;
@@ -214,7 +233,19 @@ internal static class ProcessSettings
                 preferred = selected;
                 preferredIndex = active.Index;
             }
-            JsonNode? translated = TranslateValue(key, preferred, target, slots, crealityDestination, organicSupportStyle, anycubicDestination);
+            JsonNode? translated = TranslateValue(key, preferred, target, slots, crealityDestination, organicSupportStyle, anycubicDestination, bambuSource);
+            if (translated is null && ReportMappingFallback(key, DisplayValue(preferred), target, ironingDisabled,
+                    warnings, bambuSource, IsNonBambuDestination(crealityDestination, organicSupportStyle, anycubicDestination)))
+            {
+                handled.Add(sourceKey);
+                continue;
+            }
+            if (translated is not null && key is (TreeWalls or SplitTreeWalls or "sparse_infill_pattern" or "raft_first_layer_expansion") &&
+                JsonNode.DeepEquals(translated, target[key]))
+            {
+                handled.Add(sourceKey);
+                continue;
+            }
             if (review is null)
             {
                 if (translated is not null)
@@ -239,7 +270,7 @@ internal static class ProcessSettings
             {
                 for (int index = 0; index < variants.Count; index++)
                 {
-                    if (variants[index] is not JsonNode option || TranslateValue(key, option, target, slots, crealityDestination, organicSupportStyle, anycubicDestination) is not JsonNode candidate ||
+                    if (variants[index] is not JsonNode option || TranslateValue(key, option, target, slots, crealityDestination, organicSupportStyle, anycubicDestination, bambuSource) is not JsonNode candidate ||
                         options.Any(item => JsonNode.DeepEquals(item.Value, candidate)))
                         continue;
                     options.Add(SourceOption(candidate, VariantName(names, index, variants.Count)));
@@ -273,8 +304,8 @@ internal static class ProcessSettings
             StringValue(groups[0]) is string sourceOverrides)
         {
             string[] unmapped = sourceOverrides.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(key => !transferred.Contains(key) && !skipped.Contains(key) && !retained.Contains(key) &&
-                    !TargetKeys(key, target).Any(mapped => transferred.Contains(mapped) || skipped.Contains(mapped) ||
+                .Where(key => !handled.Contains(key) && !transferred.Contains(key) && !skipped.Contains(key) && !retained.Contains(key) &&
+                    !TargetKeys(key, target, splitSourceWalls).Any(mapped => transferred.Contains(mapped) || skipped.Contains(mapped) ||
                         retained.Contains(mapped) || JsonNode.DeepEquals(source[key], target[mapped])) &&
                     !JsonNode.DeepEquals(source[key], target[key]))
                 .Distinct(StringComparer.Ordinal).ToArray();
@@ -296,7 +327,7 @@ internal static class ProcessSettings
             ? name : T($"Variant {index + 1}", $"Variante {index + 1}");
 
     private static JsonNode? TranslateValue(string key, JsonNode value, JsonObject target, int slots, bool crealityDestination,
-        bool organicSupportStyle, bool anycubicDestination)
+        bool organicSupportStyle, bool anycubicDestination, bool? bambuSource)
     {
         if (NumericOrPercent.Contains(key) && TryTransferNumeric(key, value, target, out JsonNode? numeric))
             return numeric;
@@ -307,7 +338,7 @@ internal static class ProcessSettings
             if (array.Any(item => StringValue(item) != scalar))
                 return null;
         }
-        if (scalar is null || !TryTranslate(key, scalar, target, slots, out string translated, crealityDestination, organicSupportStyle, anycubicDestination))
+        if (scalar is null || !TryTranslate(key, scalar, target, slots, out string translated, crealityDestination, organicSupportStyle, anycubicDestination, bambuSource))
             return null;
         return target[key] is JsonArray targetValues
             ? new JsonArray(Enumerable.Range(0, targetValues.Count).Select(_ => (JsonNode?)JsonValue.Create(translated)).ToArray())
@@ -345,12 +376,20 @@ internal static class ProcessSettings
     private static JsonNode? FindValue(JsonObject? profile, string key, string? alias, JsonObject target) =>
         profile?[key] ?? (alias is not null && !target.ContainsKey(alias) ? profile?[alias] : null);
 
-    internal static IEnumerable<string> TargetKeys(string key, JsonObject target) =>
-        target.ContainsKey(key) ? [key] :
-        SettingAliases.TryGetValue(key, out string[]? aliases) ? aliases.Where(target.ContainsKey) : [];
+    internal static IEnumerable<string> TargetKeys(string key, JsonObject target, bool splitSourceWalls = false)
+    {
+        if (key == TreeWalls && !splitSourceWalls && target.ContainsKey(SplitTreeWalls))
+            return [SplitTreeWalls];
+        if (key == TreeWalls && splitSourceWalls && !target.ContainsKey(SplitTreeWalls))
+            return [];
+        if (key == SplitTreeWalls && !target.ContainsKey(SplitTreeWalls))
+            return target.ContainsKey(TreeWalls) ? [TreeWalls] : [];
+        return target.ContainsKey(key) ? [key] :
+            SettingAliases.TryGetValue(key, out string[]? aliases) ? aliases.Where(target.ContainsKey) : [];
+    }
 
     internal static bool TryTranslate(string key, string value, JsonObject target, int slots, out string translatedValue,
-        bool crealityDestination, bool organicSupportStyle = false, bool anycubicDestination = false)
+        bool crealityDestination, bool organicSupportStyle = false, bool anycubicDestination = false, bool? bambuSource = null)
     {
         translatedValue = value;
         if (key is "layer_height" or "initial_layer_print_height")
@@ -359,13 +398,35 @@ internal static class ProcessSettings
             if (PrintPreset.ReadNumber(value) is not decimal height || height < range.Minimum || height > range.Maximum)
                 return false;
         }
-        if (anycubicDestination && key is "raft_first_layer_expansion" or "tree_support_wall_count" &&
-            TryNumber(value, out double anycubicNumber) && anycubicNumber < 0)
+        bool nonBambu = IsNonBambuDestination(crealityDestination, organicSupportStyle, anycubicDestination);
+        if (key == "raft_first_layer_expansion" &&
+            (!TryNumber(value, out double expansion) || (expansion < 0 && (expansion != -1 || nonBambu))))
+            return false;
+        if (key is TreeWalls or SplitTreeWalls)
+        {
+            if (!int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int walls) || walls is < -1 or > 2)
+                return false;
+            if (nonBambu && walls == 0 && bambuSource == true)
+                return false;
+            translatedValue = (walls, nonBambu, bambuSource) switch
+            {
+                (-1, true, _) => "0",
+                (0, false, false) => "-1",
+                _ => walls.ToString(CultureInfo.InvariantCulture)
+            };
+            return StringValue(target[key]) is not null;
+        }
+        if (key == "sparse_infill_pattern")
+        {
+            translatedValue = NormalizeSparseInfill(value, crealityDestination, nonBambu);
+            return StringValue(target[key]) is not null && SupportsSparseInfill(translatedValue, crealityDestination, nonBambu);
+        }
+        if (key is "support_ironing_direction" or "support_ironing_inset" &&
+            (!TryNumber(value, out double ironingValue) || ironingValue < 0 ||
+                ironingValue > (key == "support_ironing_direction" ? 360 : 100)))
             return false;
         if (crealityDestination && (key switch
         {
-            "raft_first_layer_expansion" => TryNumber(value, out double expansion) && expansion < 0,
-            "tree_support_wall_count" => TryNumber(value, out double walls) && walls is < 0 or > 2,
             "internal_solid_infill_pattern" or "ironing_pattern" or "support_ironing_pattern" => value == "rectilinear",
             _ => false
         }))
@@ -401,6 +462,79 @@ internal static class ProcessSettings
     private static bool IsBambuShellSetting(JsonObject target) =>
         StringValue(target["ensure_vertical_shell_thickness"]) is "disabled" or "partial" or "enabled";
 
+    private static bool IsNonBambuDestination(bool creality, bool organicSupportStyle, bool anycubic) =>
+        creality || organicSupportStyle || anycubic;
+
+    private static string NormalizeSparseInfill(string value, bool creality, bool nonBambu) => value switch
+    {
+        "trihexagon" or "stars" => "tri-hexagon",
+        "rectilinear" or "zig-zag" => creality || !nonBambu ? "zig-zag" : "rectilinear",
+        "zigzag" or "zig-zag2" => creality ? "zig-zag2" : "zigzag",
+        "crosszag" or "cross-zag" => creality ? "cross-zag" : "crosszag",
+        "lockedzag" or "locked-zag" => creality ? "locked-zag" : "lockedzag",
+        _ => value
+    };
+
+    private static bool SupportsSparseInfill(string value, bool creality, bool nonBambu) =>
+        Choices["sparse_infill_pattern"].Contains(value, StringComparer.Ordinal) ||
+        (creality || !nonBambu ? value == "zig-zag" : value == "rectilinear") ||
+        (creality ? value is "zig-zag2" or "cross-zag" or "locked-zag" : value is "zigzag" or "crosszag" or "lockedzag") ||
+        (nonBambu && value is ("lateral-honeycomb" or "lateral-lattice" or "tpmsd" or "tpmsfk")) ||
+        (nonBambu && !creality && value == "quartercubic") ||
+        (creality && value is ("cross" or "cross3d"));
+
+    internal static string? SupportIroningState(JsonObject? profile) =>
+        StringValue(profile?["enable_support_ironing"] ?? profile?["support_ironing"] ?? profile?["ironing_support_layer"]);
+
+    internal static void NormalizeLegacySupportDefaults(JsonObject target, List<string> warnings)
+    {
+        // Old translated references may contain Bambu's automatic values in a non-Bambu preset.
+        if (StringValue(target["raft_first_layer_expansion"]) == "-1")
+        {
+            target["raft_first_layer_expansion"] = "2";
+            warnings.Add(T("The destination reference contained an unsupported automatic raft expansion. Its fallback is 2 mm.",
+                "Il riferimento di destinazione conteneva un’espansione automatica del raft non supportata. Il valore di riserva è 2 mm."));
+        }
+        foreach (string key in new[] { TreeWalls, SplitTreeWalls })
+            if (StringValue(target[key]) == "-1")
+                target[key] = "0";
+    }
+
+    internal static bool ReportMappingFallback(string key, string value, JsonObject target, bool ironingDisabled,
+        List<string> warnings, bool? bambuSource, bool nonBambu, bool scoped = false)
+    {
+        string fallback = scoped
+            ? T("The object inherits its process setting.", "L’oggetto eredita l’impostazione di processo.")
+            : T("The destination preset value is kept.", "Viene mantenuto il valore del preset di destinazione.");
+        string warning;
+        switch (key)
+        {
+            case "support_ironing_direction" or "support_ironing_inset" when target[key] is null:
+                if (ironingDisabled)
+                    return true;
+                warning = T($"The destination profile does not expose {key}. Support ironing uses the options available in the destination.",
+                    $"Il profilo di destinazione non espone {key}. La stiratura dei supporti usa le opzioni disponibili nella destinazione.");
+                break;
+            case "raft_first_layer_expansion" when nonBambu && TryNumber(value, out double expansion) && expansion == -1:
+                warning = T("The source uses automatic first-layer raft expansion, which the destination does not support.",
+                    "L’origine usa l’espansione automatica del primo strato del raft, che la destinazione non supporta.") + " " + fallback;
+                break;
+            case TreeWalls or SplitTreeWalls when nonBambu && bambuSource == true && value == "0":
+                warning = T("The source allows tree supports without walls. Zero means automatic in the destination.",
+                    "L’origine consente supporti ad albero senza pareti. Zero significa automatico nella destinazione.") + " " + fallback;
+                break;
+            case "sparse_infill_pattern":
+                warning = T($"Sparse infill pattern “{value}” is unavailable in the destination.",
+                    $"Il motivo di riempimento “{value}” non è disponibile nella destinazione.") + " " + fallback;
+                break;
+            default:
+                return false;
+        }
+        if (!warnings.Contains(warning, StringComparer.Ordinal))
+            warnings.Add(warning);
+        return true;
+    }
+
     private static bool CanTransfer(string key, string value, JsonObject target, int slots, bool organicSupportStyle)
     {
         if (StringValue(target[key]) is null &&
@@ -425,7 +559,7 @@ internal static class ProcessSettings
             return value is "0" or "1";
         if (Integers.Contains(key))
             return int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int integer) &&
-                (integer >= 0 || (integer == -1 && key is "support_interface_bottom_layers" or "tree_support_wall_count"));
+                (integer >= 0 || (integer == -1 && key == "support_interface_bottom_layers"));
         if (SlotSettings.Contains(key))
             return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int slot) && slot <= slots;
         if (Positive.Contains(key))
