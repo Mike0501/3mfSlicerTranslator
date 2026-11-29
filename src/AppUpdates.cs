@@ -33,11 +33,13 @@ internal static class AppUpdates
         if (release.ValueKind != JsonValueKind.Object ||
             !release.TryGetProperty("tag_name", out JsonElement name) ||
             name.ValueKind != JsonValueKind.String || name.GetString() is not string tag ||
-            !Version.TryParse(tag.StartsWith('v') ? tag[1..] : tag, out Version? version) || version.Revision >= 0)
+            !Version.TryParse(tag.StartsWith('v') ? tag[1..] : tag, out Version? version))
             throw new InvalidDataException("GitHub returned an invalid release version.");
 
         return DisplayVersion(version);
     }
 
-    private static Version DisplayVersion(Version version) => new(version.Major, version.Minor, Math.Max(version.Build, 0));
+    private static Version DisplayVersion(Version version) => version.Revision > 0
+        ? version
+        : new Version(version.Major, version.Minor, Math.Max(version.Build, 0));
 }

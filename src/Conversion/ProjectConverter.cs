@@ -171,8 +171,12 @@ internal static class ProjectConverter
         string targetApp = ReadApplication(targetModel);
         bool crealityDestination = template.Contains(CrealityConfiguration);
         bool anycubicDestination = IsAnycubicProject(template, targetApp);
+        bool bambuSource = sourceApp.StartsWith("BambuStudio", StringComparison.OrdinalIgnoreCase) &&
+            !source.Contains(CrealityConfiguration) && !IsAnycubicProject(source, sourceApp);
         bool organicSupportStyle = anycubicDestination || crealityDestination ||
             targetApp.Contains("OrcaSlicer", StringComparison.OrdinalIgnoreCase);
+        if (organicSupportStyle)
+            ProcessSettings.NormalizeLegacySupportDefaults(target, warnings);
         modelRoot.Elements(Core + "metadata").Single(node => (string?)node.Attribute("name") == "Application").Value = targetApp;
 
         XDocument modelSettings = legacy?.TranslateModel(source, modelRoot, warnings) ?? source.ReadXml(ModelSettings);
@@ -188,12 +192,15 @@ internal static class ProjectConverter
         CopyPalette(original, target, colors, targetColors, sourceSlots, warnings);
         var retainedSettings = new List<string>();
         var scopedSettings = new List<ScopedSetting>();
-        int plates = PrepareModelSettings(modelSettings, target, colors.Length, warnings, crealityDestination, organicSupportStyle, anycubicDestination, scopedSettings);
+        bool splitSourceWalls = original.ContainsKey(ProcessSettings.SplitTreeWalls) || preset?.ContainsKey(ProcessSettings.SplitTreeWalls) == true;
+        string? sourceIroning = ProcessSettings.SupportIroningState(preset) ?? ProcessSettings.SupportIroningState(original);
+        int plates = PrepareModelSettings(modelSettings, target, colors.Length, warnings, crealityDestination,
+            organicSupportStyle, anycubicDestination, bambuSource, splitSourceWalls, sourceIroning, scopedSettings);
         IReadOnlyDictionary<string, int>? selections = null;
         ReviewSettings? reviewAll = review is null ? null : differences => selections = review(differences);
         List<string> settings = ProcessSettings.Transfer(original, preset, target, colors.Length, warnings, retainedSettings,
             variant, reviewAll, crealityDestination, organicSupportStyle, anycubicDestination,
-            scopedSettings.Select(setting => setting.Difference).ToArray());
+            scopedSettings.Select(setting => setting.Difference).ToArray(), bambuSource);
         JsonObject translatedPreset = BuildTranslatedPreset(target, template, outputPath, targetColors.Length, settings.Concat(presetChanges));
         foreach (ScopedSetting setting in scopedSettings)
         {
@@ -455,12 +462,18 @@ internal static class ProjectConverter
     private sealed record ScopedSetting(SettingDifference Difference, XElement Original, XElement[] Translated);
 
     private static int PrepareModelSettings(XDocument document, JsonObject target, int slots, List<string> warnings,
-        bool crealityDestination, bool organicSupportStyle, bool anycubicDestination, List<ScopedSetting> scoped)
+        bool crealityDestination, bool organicSupportStyle, bool anycubicDestination, bool bambuSource,
+        bool splitSourceWalls, string? sourceIroning, List<ScopedSetting> scoped)
     {
         if (document.Root is not XElement root || root.Name != "config")
             throw new InvalidDataException(T("The object settings file has an unsupported format.", "Il file delle impostazioni per oggetto ha un formato non supportato."));
 
         var skipped = new SortedSet<string>(StringComparer.Ordinal);
+        var ironingOverrides = root.Descendants("metadata").Where(node =>
+                (string?)node.Attribute("key") is "enable_support_ironing" or "support_ironing" or "ironing_support_layer" &&
+                node.Parent?.Name.LocalName is "object" or "part" or "volume")
+            .GroupBy(node => node.Parent!).ToDictionary(group => group.Key, group =>
+                (string?)group.First().Attribute("value"));
         foreach (XElement item in root.Descendants("metadata").Where(node =>
                      node.Parent?.Name.LocalName is "object" or "part" or "volume").ToArray())
         {
@@ -477,9 +490,10 @@ internal static class ProjectConverter
             {
                 var translated = new List<XElement>();
                 bool hasExistingAlias = false;
-                foreach (string translatedKey in ProcessSettings.TargetKeys(key, target))
+                foreach (string translatedKey in ProcessSettings.TargetKeys(key, target, splitSourceWalls))
                 {
-                    if (!ProcessSettings.TryTranslate(translatedKey, value, target, slots, out string translatedValue, crealityDestination, organicSupportStyle, anycubicDestination))
+                    if (!ProcessSettings.TryTranslate(translatedKey, value, target, slots, out string translatedValue,
+                            crealityDestination, organicSupportStyle, anycubicDestination, bambuSource))
                         continue;
                     if (translatedKey != key && item.Parent!.Elements("metadata").Any(sibling =>
                             (string?)sibling.Attribute("key") == translatedKey))
@@ -496,7 +510,10 @@ internal static class ProjectConverter
                     AddScoped(item, key, DescribeObject(item.Parent!), value, translated.ToArray());
                 else
                 {
-                    if (!hasExistingAlias)
+                    string? ironing = item.Parent!.AncestorsAndSelf().Select(node => ironingOverrides.GetValueOrDefault(node))
+                        .FirstOrDefault(value => value is not null) ?? sourceIroning;
+                    if (!hasExistingAlias && !ProcessSettings.ReportMappingFallback(key, value, target, ironing == "0",
+                            warnings, bambuSource, organicSupportStyle, scoped: true))
                         skipped.Add(key);
                     item.Remove();
                 }
