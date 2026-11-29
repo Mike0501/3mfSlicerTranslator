@@ -7,6 +7,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is [UpdateInstaller.ApplyArgument, string pid, string started, string version])
+            return UpdateInstaller.Apply(pid, started, version);
+
         if (args is ["convert", string source, string template, string destination, string report, ..] &&
             args.Length <= 6)
         {
@@ -35,6 +38,7 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         AppTheme.ApplyNativeTheme();
+        _ = UpdateInstaller.CleanCompletedUpdates();
         TranslatorSelection? selection = null;
         do
         {

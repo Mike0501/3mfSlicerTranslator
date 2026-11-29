@@ -10,8 +10,12 @@ To build it, install the .NET 10 SDK and run this command from the repository ro
 Use the selector in the upper-right corner to switch between English and Italian.
 The sun and moon switch changes the theme. The question mark opens the in-app
 quick guide. The app saves your language and theme preferences.
-Click the version in the header to check GitHub for a newer release. Open the
-release page to download an update manually.
+The app checks GitHub for a newer release when it opens. You can also click
+the version in the header to check again. When an update is available, choose
+Download and install to verify the portable package, replace the executable
+and restart the app. Choose Later to continue working, or open the release
+page to download an update manually. Installation uses the current folder
+and requires permission to write there.
 
 -Converting a project
 

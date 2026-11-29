@@ -50,6 +50,8 @@ internal sealed class TranslatorForm : Form
     private DestinationProfile? destinationProfile;
     private string? referencePrinter;
     private ConversionDetails? conversionDetails;
+    private AppRelease? pendingUpdate;
+    private bool updateDialogOpened;
     private bool reportIsError;
     private readonly List<Action> themeColors = [];
     internal TranslatorSelection? RestartSelection { get; private set; }
@@ -144,6 +146,9 @@ internal sealed class TranslatorForm : Form
             convert.Enabled = process.SelectedItem is SourceProcess && template.TextLength > 0;
         }
         UpdateDestinationHint();
+        if (selection is null)
+            Shown += async (_, _) => await CheckUpdatesOnStartup();
+        Activated += (_, _) => OfferPendingUpdate();
     }
 
     private TableLayoutPanel CreateHeader()
@@ -179,8 +184,7 @@ internal sealed class TranslatorForm : Form
         toolbarTips.SetToolTip(version, T("Check for updates", "Verifica aggiornamenti"));
         version.Click += (_, _) =>
         {
-            using var dialog = new UpdateCheckForm { Icon = Icon };
-            dialog.ShowDialog(this);
+            ShowUpdateDialog(pendingUpdate);
         };
         var actions = new FlowLayoutPanel
         {
@@ -201,6 +205,44 @@ internal sealed class TranslatorForm : Form
         language.SelectedIndexChanged += ChangeLanguage;
         header.Controls.Add(preferences, 2, 1);
         return header;
+    }
+
+    private async Task CheckUpdatesOnStartup()
+    {
+        using var lifetime = new CancellationTokenSource();
+        FormClosedEventHandler cancel = (_, _) => lifetime.Cancel();
+        FormClosed += cancel;
+        try
+        {
+            AppRelease latest = await AppUpdates.CheckLatestRelease(lifetime.Token);
+            if (!lifetime.IsCancellationRequested && !updateDialogOpened && latest.Version > AppUpdates.InstalledVersion)
+            {
+                pendingUpdate = latest;
+                OfferPendingUpdate();
+            }
+        }
+        catch (Exception error) when (UpdateCheckForm.IsUpdateError(error)) { }
+        finally { FormClosed -= cancel; }
+    }
+
+    private void OfferPendingUpdate()
+    {
+        if (pendingUpdate is null || UseWaitCursor || !IsHandleCreated || !ContainsFocus || updateDialogOpened)
+            return;
+        BeginInvoke(() =>
+        {
+            if (!IsDisposed && !UseWaitCursor && ContainsFocus && !updateDialogOpened && pendingUpdate is AppRelease latest)
+                ShowUpdateDialog(latest);
+        });
+    }
+
+    private void ShowUpdateDialog(AppRelease? latest)
+    {
+        updateDialogOpened = true;
+        pendingUpdate = null;
+        using var dialog = new UpdateCheckForm(latest) { Icon = Icon };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            Close();
     }
 
     private void ChangeLanguage(object? sender, EventArgs args)
@@ -664,6 +706,8 @@ internal sealed class TranslatorForm : Form
         help.Enabled = !busy;
         process.Enabled = !busy && process.SelectedItem is SourceProcess;
         convert.Enabled = process.Enabled && template.TextLength > 0;
+        if (!busy)
+            OfferPendingUpdate();
     }
 
     protected override void OnHandleCreated(EventArgs args)
