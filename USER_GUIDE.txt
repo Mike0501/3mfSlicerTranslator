@@ -20,6 +20,8 @@ and requires permission to write there.
 -Converting a project
 
 1. Drop one 3MF onto the app window or click Browse to choose the source.
+   Use Show source preview to show or hide its saved thumbnail. The arrow
+   buttons switch between available plate thumbnails.
    Under Source settings to import,
    use its active settings or select an embedded process preset. The app uses
    the active settings for fields missing from the selected preset.

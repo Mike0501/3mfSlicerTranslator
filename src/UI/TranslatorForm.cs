@@ -27,6 +27,9 @@ internal sealed class TranslatorForm : Form
         Anchor = AnchorStyles.Top | AnchorStyles.Right
     };
     private readonly Button sourceBrowse = StyledButton(T("Browse…", "Sfoglia…"));
+    private readonly SourcePreview sourcePreview = new();
+    private readonly Panel reportSection = new() { Dock = DockStyle.Fill, Margin = Padding.Empty, Visible = false };
+    private readonly RowStyle reportRow = new(SizeType.Absolute, 0);
     private readonly Button templateBrowse = StyledButton(T("Reference 3MF…", "Riferimento 3MF…"));
     private readonly Button profileBrowse = StyledButton(T("Profile…", "Profilo…"));
     private readonly Button createProfile = StyledButton(T("Create profile…", "Crea profilo…"));
@@ -52,7 +55,8 @@ internal sealed class TranslatorForm : Form
     private ConversionDetails? conversionDetails;
     private AppRelease? pendingUpdate;
     private bool updateDialogOpened;
-    private bool reportIsError;
+    private enum StatusTone { Neutral, Success, Error }
+    private StatusTone statusTone;
     private readonly List<Action> themeColors = [];
     internal TranslatorSelection? RestartSelection { get; private set; }
 
@@ -126,8 +130,7 @@ internal sealed class TranslatorForm : Form
         ActiveControl = sourceBrowse;
         process.Items.Add(T("Available after selecting a project", "Disponibili dopo la scelta del progetto"));
         process.SelectedIndex = 0;
-        ShowReport(T("Ready", "In attesa"), T("Choose a source 3MF and a reference project saved with the printer and settings you want to use.",
-            "Scegli un 3MF di origine e un progetto di riferimento salvato con la stampante e le impostazioni che vuoi usare."));
+        ShowStatus(T("Ready", "In attesa"));
         if (selection is not null)
         {
             template.Text = selection.Destination;
@@ -299,6 +302,7 @@ internal sealed class TranslatorForm : Form
         ForeColor = Ink;
         foreach (Action apply in themeColors)
             apply();
+        sourcePreview.UpdateAppearance();
         ApplyStatusColors();
         SetDetails(conversionDetails);
         Invalidate(invalidateChildren: true);
@@ -325,8 +329,13 @@ internal sealed class TranslatorForm : Form
         card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         Label heading = Caption(T("New conversion", "Nuova conversione"), 16, semibold: true);
-        heading.Margin = new Padding(0, 0, 0, 13);
-        card.Controls.Add(heading, 0, 0);
+        var title = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top, AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 13)
+        };
+        status.Margin = new Padding(10, 3, 0, 0);
+        title.Controls.AddRange([heading, status]);
+        card.Controls.Add(title, 0, 0);
         card.Controls.Add(Step("01", T("Source project", "Progetto di origine")), 0, 1);
         card.Controls.Add(FilePicker(source, sourceBrowse), 0, 2);
         card.Controls.Add(Step("02", T("Source settings to import", "Impostazioni da importare dall’origine")), 0, 3);
@@ -352,31 +361,49 @@ internal sealed class TranslatorForm : Form
     {
         var card = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
             Margin = Padding.Empty, Padding = new Padding(10)
         };
         card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        card.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Label heading = Caption(T("Report", "Resoconto"), 16, semibold: true);
         card.Controls.Add(heading, 0, 0);
-        card.Controls.Add(status, 1, 0);
         Label subtitle = Caption(T("Result, settings and warnings", "Esito, impostazioni e avvisi"), 9);
         BindColors(subtitle, foreground: () => Muted);
         subtitle.Margin = new Padding(0, 4, 0, 16);
         card.Controls.Add(subtitle, 0, 1);
-        card.SetColumnSpan(subtitle, 2);
         var inset = new RoundedPanel(() => Input) { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(13) };
         inset.Controls.Add(report);
         card.Controls.Add(inset, 0, 2);
-        card.SetColumnSpan(inset, 2);
         detailsButton.Margin = new Padding(0, 12, 0, 0);
         card.Controls.Add(detailsButton, 0, 3);
-        card.SetColumnSpan(detailsButton, 2);
-        return FrameCard(card, new Padding(10, 0, 0, 0));
+        reportSection.Controls.Add(card);
+        var output = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty, Padding = new Padding(10)
+        };
+        card.Padding = Padding.Empty;
+        output.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        output.RowStyles.Add(reportRow);
+        var previewRow = new RowStyle();
+        output.RowStyles.Add(previewRow);
+        output.Controls.Add(reportSection, 0, 0);
+        sourcePreview.Margin = new Padding(0, 10, 0, 0);
+        output.Controls.Add(sourcePreview, 0, 1);
+        sourcePreview.PreviewVisibilityChanged += (_, _) => ResizePreviewRow();
+        sourcePreview.HandleCreated += (_, _) => ResizePreviewRow();
+        DpiChanged += (_, _) => ResizePreviewRow();
+        ResizePreviewRow();
+        return FrameCard(output, new Padding(10, 0, 0, 0));
+
+        void ResizePreviewRow()
+        {
+            previewRow.SizeType = sourcePreview.PreviewEnabled ? SizeType.Percent : SizeType.Absolute;
+            previewRow.Height = sourcePreview.PreviewEnabled ? 38 : sourcePreview.CollapsedHeight;
+        }
     }
 
     private Panel FrameCard(Control content, Padding margin)
@@ -465,15 +492,15 @@ internal sealed class TranslatorForm : Form
             List<SourceProcess> processes = ProjectConverter.GetSourceProcesses(path);
             source.Text = path;
             source.Select(0, 0);
+            sourcePreview.SetSource(path);
             process.Items.Clear();
             process.Items.AddRange(processes.ToArray());
             process.SelectedIndex = 0;
             process.Enabled = true;
             convert.Enabled = template.TextLength > 0;
             SetDetails(null);
-            ShowReport(T("Source loaded", "Origine letta"), processes.Count > 1
-                ? T("Use the active settings or choose a preset embedded by the author.", "Puoi usare le impostazioni attive o scegliere un preset incorporato dall’autore.")
-                : T("The active settings from the source project will be imported.", "Verranno importate le impostazioni attive del progetto di origine."));
+            SetReportVisible(false);
+            ShowStatus(T("Source loaded", "Origine letta"));
         }
         catch (Exception error)
         {
@@ -518,7 +545,8 @@ internal sealed class TranslatorForm : Form
             UpdateDestinationHint();
             convert.Enabled = process.SelectedItem is SourceProcess;
             SetDetails(null);
-            ShowReport(T("Reference loaded", "Riferimento letto"), destinationHint.Text);
+            SetReportVisible(false);
+            ShowStatus(T("Reference loaded", "Riferimento letto"));
         }
         catch (Exception error)
         {
@@ -552,6 +580,8 @@ internal sealed class TranslatorForm : Form
                 template.Clear();
                 UpdateDestinationHint();
                 convert.Enabled = false;
+                SetDetails(null);
+                SetReportVisible(false);
             }
             if (result != DialogResult.OK || dialog.Selection is not DestinationProfile selection)
                 return;
@@ -561,6 +591,9 @@ internal sealed class TranslatorForm : Form
             template.Text = selection.ToString();
             UpdateDestinationHint();
             convert.Enabled = process.SelectedItem is SourceProcess;
+            SetDetails(null);
+            SetReportVisible(false);
+            ShowStatus(T("Profile loaded", "Profilo caricato"));
         }
         catch (Exception error)
         {
@@ -568,26 +601,55 @@ internal sealed class TranslatorForm : Form
         }
     }
 
-    private void ShowReport(string title, string message, bool error = false)
+    private void ShowReport(string title, string message, StatusTone tone = StatusTone.Neutral)
     {
-        reportIsError = error;
-        status.Text = title;
-        ApplyStatusColors();
+        ShowStatus(title, tone);
         report.Text = message;
+        SetReportVisible(true);
         report.Select(0, 0);
         report.ScrollToCaret();
     }
 
-    private void ApplyStatusColors()
+    private void ShowStatus(string title, StatusTone tone = StatusTone.Neutral)
     {
-        status.ForeColor = reportIsError ? ConversionDetailsForm.ErrorColors.Ink : Accent;
-        status.BackColor = reportIsError ? ConversionDetailsForm.ErrorColors.Band : AccentLight;
+        statusTone = tone;
+        status.Text = title;
+        ApplyStatusColors();
     }
 
-    private void ShowError(string context, string message)
+    private void SetReportVisible(bool visible)
     {
-        SetDetails(ConversionDetails.Failed(context, message));
-        ShowReport(T("Error", "Errore"), message, error: true);
+        reportSection.Visible = visible;
+        reportRow.SizeType = visible ? SizeType.Percent : SizeType.Absolute;
+        reportRow.Height = visible ? 62 : 0;
+    }
+
+    private void ApplyStatusColors()
+    {
+        var (ink, fill) = statusTone switch
+        {
+            StatusTone.Success => (ConversionDetailsForm.SuccessColors.Ink, ConversionDetailsForm.SuccessColors.Band),
+            StatusTone.Error => (ConversionDetailsForm.ErrorColors.Ink, ConversionDetailsForm.ErrorColors.Band),
+            _ => (Accent, AccentLight)
+        };
+        status.ForeColor = ink;
+        status.BackColor = fill;
+    }
+
+    private void ShowError(string context, string message, bool conversionFailure = false)
+    {
+        var details = ConversionDetails.Failed(context, message);
+        if (conversionFailure)
+        {
+            SetDetails(details);
+            ShowReport(T("Error", "Errore"), message, StatusTone.Error);
+        }
+        else
+        {
+            ShowStatus(T("Error", "Errore"), StatusTone.Error);
+            using var dialog = new ConversionDetailsForm(details) { Icon = Icon };
+            dialog.ShowDialog(this);
+        }
     }
 
     private void SetDetails(ConversionDetails? details)
@@ -624,7 +686,8 @@ internal sealed class TranslatorForm : Form
         ReviewSettings review = differences => Invoke(() => ChooseSettings(differences)) ?? throw new OperationCanceledException();
         SetBusy(true);
         SetDetails(null);
-        ShowReport(T("In progress", "In corso"), T("Converting…", "Conversione in corso…"));
+        SetReportVisible(false);
+        ShowStatus(T("Converting…", "Conversione in corso…"));
         try
         {
             string reference = selectedProfile?.ReferencePath ?? templatePath;
@@ -653,7 +716,7 @@ internal sealed class TranslatorForm : Form
                         };
                     })));
             SetDetails(ConversionDetails.Completed(outputPath, result));
-            ShowReport(T("File saved", "File salvato"), T($"Project saved to {outputPath}{Environment.NewLine}{Environment.NewLine}", $"Progetto salvato in {outputPath}{Environment.NewLine}{Environment.NewLine}") + Program.FormatReport(result));
+            ShowReport(T("File saved", "File salvato"), T($"Project saved to {outputPath}{Environment.NewLine}{Environment.NewLine}", $"Progetto salvato in {outputPath}{Environment.NewLine}{Environment.NewLine}") + Program.FormatReport(result), StatusTone.Success);
         }
         catch (OperationCanceledException)
         {
@@ -662,7 +725,7 @@ internal sealed class TranslatorForm : Form
         }
         catch (Exception error)
         {
-            ShowError(Path.GetFileName(outputPath), T("Conversion stopped. ", "Conversione interrotta. ") + error.Message);
+            ShowError(Path.GetFileName(outputPath), T("Conversion stopped. ", "Conversione interrotta. ") + error.Message, conversionFailure: true);
         }
         finally
         {
